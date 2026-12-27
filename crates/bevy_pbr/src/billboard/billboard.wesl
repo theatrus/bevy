@@ -14,7 +14,7 @@ import package::render::forward_io::{Vertex, VertexOutput, decompress_vertex};
 import package::prepass::bindings::previous_view_uniforms;
 
 @if(BINDLESS)
-import package::render::mesh_bindings::mesh;
+import package::render::mesh_bindings::{mesh, mesh_index};
 
 /// Must match `BILLBOARD_FLAGS_LOCK_Y_BIT` in `mod.rs`.
 const BILLBOARD_FLAGS_LOCK_Y_BIT: u32 = 1u;
@@ -37,7 +37,7 @@ struct BillboardExtensionIndices {
 
 fn billboard_flags(instance_index: u32) -> u32 {
 @if(BINDLESS) {
-    let slot = mesh[instance_index].material_and_lightmap_bind_group_slot & 0xffffu;
+    let slot = mesh[mesh_index(instance_index)].material_and_lightmap_bind_group_slot & 0xffffu;
     return billboard_extension[billboard_extension_indices[slot].material].flags;
 }
 @else {

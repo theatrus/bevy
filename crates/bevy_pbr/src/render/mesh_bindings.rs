@@ -47,6 +47,9 @@ mod layout_entry {
         GpuArrayBuffer::<MeshUniform>::binding_layout(limits)
             .visibility(ShaderStages::VERTEX_FRAGMENT)
     }
+    pub(super) fn indices() -> BindGroupLayoutEntryBuilder {
+        storage_buffer_read_only::<u32>(false)
+    }
     pub(super) fn metadata(limits: &WgpuLimits) -> BindGroupLayoutEntryBuilder {
         if bevy_render::storage_buffers_are_unsupported(limits) {
             uniform_buffer_sized(false, BufferSize::new(size_of::<MeshMetadata>() as u64))
@@ -202,6 +205,28 @@ mod entry {
     }
 }
 
+/// The bindings that hold the data of each mesh instance.
+pub struct InstanceBindings<'a> {
+    /// The [`MeshUniform`](crate::MeshUniform)s.
+    pub data: BindingResource<'a>,
+    /// The place in `data` for each instance of each batch, if several batches
+    /// can share the data of one mesh instance.
+    pub indices: Option<BindingResource<'a>>,
+}
+
+impl InstanceBindings<'_> {
+    fn with_indices<'b>(
+        &'b self,
+        entries: &[BindGroupEntry<'b>],
+    ) -> ArrayVec<BindGroupEntry<'b>, 9> {
+        let mut entries: ArrayVec<_, 9> = entries.iter().cloned().collect();
+        if let Some(ref indices) = self.indices {
+            entries.push(entry::model(10, indices.clone()));
+        }
+        entries
+    }
+}
+
 /// All possible [`BindGroupLayout`]s in bevy's default mesh shader (`mesh.wesl`).
 #[derive(Clone)]
 pub struct MeshLayouts {
@@ -243,8 +268,12 @@ impl MeshLayouts {
     /// Prepare the layouts used by the default bevy [`Mesh`].
     ///
     /// [`Mesh`]: bevy_mesh::Mesh
-    pub fn new(render_device: &RenderDevice, render_adapter: &RenderAdapter) -> Self {
-        MeshLayouts {
+    pub fn new(
+        render_device: &RenderDevice,
+        render_adapter: &RenderAdapter,
+        shared_instances: bool,
+    ) -> Self {
+        let mut layouts = MeshLayouts {
             model_only: Self::model_only_layout(render_device),
             lightmapped: Self::lightmapped_layout(render_device, render_adapter),
             skinned: Self::skinned_layout(render_device),
@@ -253,7 +282,24 @@ impl MeshLayouts {
             morphed_motion: Self::morphed_motion_layout(render_device),
             morphed_skinned: Self::morphed_skinned_layout(render_device),
             morphed_skinned_motion: Self::morphed_skinned_motion_layout(render_device),
+        };
+        if shared_instances {
+            for layout in [
+                &mut layouts.model_only,
+                &mut layouts.lightmapped,
+                &mut layouts.skinned,
+                &mut layouts.skinned_motion,
+                &mut layouts.morphed,
+                &mut layouts.morphed_motion,
+                &mut layouts.morphed_skinned,
+                &mut layouts.morphed_skinned_motion,
+            ] {
+                layout
+                    .entries
+                    .push(layout_entry::indices().build(10, ShaderStages::VERTEX_FRAGMENT));
+            }
         }
+        layouts
     }
 
     // ---------- create individual BindGroupLayouts ----------
@@ -460,13 +506,16 @@ impl MeshLayouts {
         &self,
         render_device: &RenderDevice,
         pipeline_cache: &PipelineCache,
-        model: &BindingResource,
+        model: &InstanceBindings,
         metadata: &Buffer,
     ) -> BindGroup {
         render_device.create_bind_group(
             "model_only_mesh_bind_group",
             &pipeline_cache.get_bind_group_layout(&self.model_only),
-            &[entry::model(0, model.clone()), entry::metadata(9, metadata)],
+            &model.with_indices(&[
+                entry::model(0, model.data.clone()),
+                entry::metadata(9, metadata),
+            ]),
         )
     }
 
@@ -474,7 +523,7 @@ impl MeshLayouts {
         &self,
         render_device: &RenderDevice,
         pipeline_cache: &PipelineCache,
-        model: &BindingResource,
+        model: &InstanceBindings,
         metadata: &Buffer,
         lightmap_slab: &LightmapSlab,
         bindless_lightmaps: bool,
@@ -484,24 +533,24 @@ impl MeshLayouts {
             render_device.create_bind_group(
                 "lightmapped_mesh_bind_group",
                 &pipeline_cache.get_bind_group_layout(&self.lightmapped),
-                &[
-                    entry::model(0, model.clone()),
+                &model.with_indices(&[
+                    entry::model(0, model.data.clone()),
                     entry::metadata(9, metadata),
                     entry::lightmaps_texture_view_array(4, &texture_views),
                     entry::lightmaps_sampler_array(5, &samplers),
-                ],
+                ]),
             )
         } else {
             let (texture_view, sampler) = lightmap_slab.bindings_for_first_lightmap();
             render_device.create_bind_group(
                 "lightmapped_mesh_bind_group",
                 &pipeline_cache.get_bind_group_layout(&self.lightmapped),
-                &[
-                    entry::model(0, model.clone()),
+                &model.with_indices(&[
+                    entry::model(0, model.data.clone()),
                     entry::metadata(9, metadata),
                     entry::lightmaps_texture_view(4, texture_view),
                     entry::lightmaps_sampler(5, sampler),
-                ],
+                ]),
             )
         }
     }
@@ -511,18 +560,18 @@ impl MeshLayouts {
         &self,
         render_device: &RenderDevice,
         pipeline_cache: &PipelineCache,
-        model: &BindingResource,
+        model: &InstanceBindings,
         metadata: &Buffer,
         current_skin: &Buffer,
     ) -> BindGroup {
         render_device.create_bind_group(
             "skinned_mesh_bind_group",
             &pipeline_cache.get_bind_group_layout(&self.skinned),
-            &[
-                entry::model(0, model.clone()),
+            &model.with_indices(&[
+                entry::model(0, model.data.clone()),
                 entry::metadata(9, metadata),
                 entry::skinning(render_device, 1, current_skin),
-            ],
+            ]),
         )
     }
 
@@ -537,7 +586,7 @@ impl MeshLayouts {
         &self,
         render_device: &RenderDevice,
         pipeline_cache: &PipelineCache,
-        model: &BindingResource,
+        model: &InstanceBindings,
         metadata: &Buffer,
         current_skin: &Buffer,
         prev_skin: &Buffer,
@@ -545,12 +594,12 @@ impl MeshLayouts {
         render_device.create_bind_group(
             "skinned_motion_mesh_bind_group",
             &pipeline_cache.get_bind_group_layout(&self.skinned_motion),
-            &[
-                entry::model(0, model.clone()),
+            &model.with_indices(&[
+                entry::model(0, model.data.clone()),
                 entry::metadata(9, metadata),
                 entry::skinning(render_device, 1, current_skin),
                 entry::skinning(render_device, 6, prev_skin),
-            ],
+            ]),
         )
     }
 
@@ -559,7 +608,7 @@ impl MeshLayouts {
         &self,
         render_device: &RenderDevice,
         pipeline_cache: &PipelineCache,
-        model: &BindingResource,
+        model: &InstanceBindings,
         metadata: &Buffer,
         current_weights: &Buffer,
         targets: MorphTargetsResource,
@@ -568,7 +617,7 @@ impl MeshLayouts {
         let mut entries: ArrayVec<BindGroupEntry, 5> = ArrayVec::new();
 
         entries.extend([
-            entry::model(0, model.clone()),
+            entry::model(0, model.data.clone()),
             entry::metadata(9, metadata),
             entry::weights(render_device, 2, current_weights),
             entry::targets(3, targets),
@@ -581,7 +630,7 @@ impl MeshLayouts {
         render_device.create_bind_group(
             "morphed_mesh_bind_group",
             &pipeline_cache.get_bind_group_layout(&self.morphed),
-            &entries,
+            &model.with_indices(&entries),
         )
     }
 
@@ -596,7 +645,7 @@ impl MeshLayouts {
         &self,
         render_device: &RenderDevice,
         pipeline_cache: &PipelineCache,
-        model: &BindingResource,
+        model: &InstanceBindings,
         metadata: &Buffer,
         current_weights: &Buffer,
         prev_weights: &Buffer,
@@ -606,7 +655,7 @@ impl MeshLayouts {
         let mut entries: ArrayVec<BindGroupEntry, 6> = ArrayVec::new();
 
         entries.extend([
-            entry::model(0, model.clone()),
+            entry::model(0, model.data.clone()),
             entry::metadata(9, metadata),
             entry::weights(render_device, 2, current_weights),
             entry::targets(3, targets),
@@ -620,7 +669,7 @@ impl MeshLayouts {
         render_device.create_bind_group(
             "morphed_motion_mesh_bind_group",
             &pipeline_cache.get_bind_group_layout(&self.morphed_motion),
-            &entries,
+            &model.with_indices(&entries),
         )
     }
 
@@ -629,7 +678,7 @@ impl MeshLayouts {
         &self,
         render_device: &RenderDevice,
         pipeline_cache: &PipelineCache,
-        model: &BindingResource,
+        model: &InstanceBindings,
         metadata: &Buffer,
         current_skin: &Buffer,
         current_weights: &Buffer,
@@ -639,7 +688,7 @@ impl MeshLayouts {
         let mut entries: ArrayVec<BindGroupEntry, 6> = ArrayVec::new();
 
         entries.extend([
-            entry::model(0, model.clone()),
+            entry::model(0, model.data.clone()),
             entry::metadata(9, metadata),
             entry::skinning(render_device, 1, current_skin),
             entry::weights(render_device, 2, current_weights),
@@ -653,7 +702,7 @@ impl MeshLayouts {
         render_device.create_bind_group(
             "morphed_skinned_mesh_bind_group",
             &pipeline_cache.get_bind_group_layout(&self.morphed_skinned),
-            &entries,
+            &model.with_indices(&entries),
         )
     }
 
@@ -668,7 +717,7 @@ impl MeshLayouts {
         &self,
         render_device: &RenderDevice,
         pipeline_cache: &PipelineCache,
-        model: &BindingResource,
+        model: &InstanceBindings,
         metadata: &Buffer,
         current_skin: &Buffer,
         current_weights: &Buffer,
@@ -680,7 +729,7 @@ impl MeshLayouts {
         let mut entries: ArrayVec<BindGroupEntry, 8> = ArrayVec::new();
 
         entries.extend([
-            entry::model(0, model.clone()),
+            entry::model(0, model.data.clone()),
             entry::metadata(9, metadata),
             entry::skinning(render_device, 1, current_skin),
             entry::weights(render_device, 2, current_weights),
@@ -696,7 +745,7 @@ impl MeshLayouts {
         render_device.create_bind_group(
             "morphed_skinned_motion_mesh_bind_group",
             &pipeline_cache.get_bind_group_layout(&self.morphed_skinned_motion),
-            &entries,
+            &model.with_indices(&entries),
         )
     }
 }

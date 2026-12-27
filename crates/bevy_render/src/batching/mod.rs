@@ -1,3 +1,4 @@
+use alloc::boxed::Box;
 use bevy_ecs::{
     component::Component,
     entity::Entity,
@@ -16,6 +17,7 @@ use crate::{
     },
     render_resource::GpuArrayBufferable,
     sync_world::MainEntity,
+    view::RetainedViewEntity,
 };
 
 pub mod gpu_preprocessing;
@@ -111,6 +113,18 @@ pub trait GetBatchData {
         Self::BufferData,
         Option<(Self::BatchSetCompareData, Self::BatchCompareData)>,
     )>;
+
+    /// Returns the place of the instance in the
+    /// [`no_gpu_preprocessing::SharedInstanceBuffer`], if it has one.
+    ///
+    /// This is only called when building instance data on CPU, if the pipeline
+    /// shares one copy of that data among all phases.
+    fn get_shared_index(
+        _param: &SystemParamItem<Self::Param>,
+        _main_entity: MainEntity,
+    ) -> Option<u32> {
+        None
+    }
 }
 
 /// A trait to support getting data used for batching draw commands via phase
@@ -132,6 +146,17 @@ pub trait GetFullBatchData: GetBatchData {
         param: &SystemParamItem<Self::Param>,
         query_item: MainEntity,
     ) -> Option<Self::BufferData>;
+
+    /// Returns a test for the batchable instances that the given view should
+    /// draw, or `None` if it should draw them all.
+    ///
+    /// This is only called when building instance data on CPU.
+    fn instance_filter<'a>(
+        _param: &'a SystemParamItem<Self::Param>,
+        _view: &RetainedViewEntity,
+    ) -> Option<Box<dyn Fn(MainEntity) -> bool + 'a>> {
+        None
+    }
 
     /// Returns the index of the [`GetFullBatchData::BufferInputData`] that the
     /// GPU preprocessing phase will use.

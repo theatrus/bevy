@@ -1,5 +1,5 @@
 import package::render::mesh_types::SkinnedMesh;
-import package::render::mesh_bindings::mesh;
+import package::render::mesh_bindings::{mesh, mesh_index};
 
 /// Storage-buffer wrapper for joint matrices.
 ///
@@ -38,7 +38,7 @@ fn skin_model(
         + weights.z * joint_matrices.data[indexes.z]
         + weights.w * joint_matrices.data[indexes.w];
 @if(!SKINS_USE_UNIFORM_BUFFERS)
-    var skin_index = mesh[instance_index].current_skin_index;
+    var skin_index = mesh[mesh_index(instance_index)].current_skin_index;
 @if(!SKINS_USE_UNIFORM_BUFFERS)
     return weights.x * joint_matrices.data[skin_index + indexes.x]
         + weights.y * joint_matrices.data[skin_index + indexes.y]
@@ -62,7 +62,7 @@ fn skin_prev_model(
         + weights.z * prev_joint_matrices.data[indexes.z]
         + weights.w * prev_joint_matrices.data[indexes.w];
 @if(!SKINS_USE_UNIFORM_BUFFERS)
-    let skin_index = mesh[instance_index].current_skin_index;
+    let skin_index = mesh[mesh_index(instance_index)].current_skin_index;
 @if(!SKINS_USE_UNIFORM_BUFFERS)
     return weights.x * prev_joint_matrices.data[skin_index + indexes.x]
         + weights.y * prev_joint_matrices.data[skin_index + indexes.y]

@@ -4,7 +4,7 @@ import package::{
     prepass::io::VertexOutput,
     prepass::bindings::previous_view_uniforms,
     render::{
-        mesh_bindings::mesh,
+        mesh_bindings::{mesh, mesh_index},
         mesh_view_bindings::view,
         pbr_bindings,
         pbr_types,
@@ -44,7 +44,7 @@ fn prepass_sample_color_and_alpha_discard(in: VertexOutput) {
 
 @if(MAY_DISCARD) {
 @if(BINDLESS) {
-    let slot = mesh[in.instance_index].material_and_lightmap_bind_group_slot & 0xffffu;
+    let slot = mesh[mesh_index(in.instance_index)].material_and_lightmap_bind_group_slot & 0xffffu;
     var output_color: vec4<f32> = pbr_bindings::material_array[material_indices[slot].material].base_color;
     let flags = pbr_bindings::material_array[material_indices[slot].material].flags;
     let alpha_cutoff = pbr_bindings::material_array[material_indices[slot].material].alpha_cutoff;

@@ -4,7 +4,7 @@ import package::render::{
         visibility_ranges,
         VISIBILITY_RANGE_UNIFORM_BUFFER_SIZE
     },
-    mesh_bindings::{mesh, metadata},
+    mesh_bindings::{mesh, mesh_index, metadata},
     mesh_types::{MESH_FLAGS_SIGN_DETERMINANT_MODEL_3X3_BIT},
     view_transformations::position_world_to_clip,
 };
@@ -13,12 +13,12 @@ import bevy_render::mesh::metadata_types::MeshMetadata;
 
 @if(!MESHLET_MESH_MATERIAL_PASS)
 fn get_world_from_local(instance_index: u32) -> mat4x4<f32> {
-    return affine3_to_square(mesh[instance_index].world_from_local);
+    return affine3_to_square(mesh[mesh_index(instance_index)].world_from_local);
 }
 
 @if(!MESHLET_MESH_MATERIAL_PASS)
 fn get_previous_world_from_local(instance_index: u32) -> mat4x4<f32> {
-    return affine3_to_square(mesh[instance_index].previous_world_from_local);
+    return affine3_to_square(mesh[mesh_index(instance_index)].previous_world_from_local);
 }
 
 @if(!MESHLET_MESH_MATERIAL_PASS)
@@ -27,8 +27,8 @@ fn get_local_from_world(instance_index: u32) -> mat4x4<f32> {
     // the inverse is then scale^-1 * rotation ^-1 * translation^-1
     // the 3x3 matrix only contains the information for the rotation and scale
     let inverse_model_3x3 = transpose(mat2x4_f32_to_mat3x3_unpack(
-        mesh[instance_index].local_from_world_transpose_a,
-        mesh[instance_index].local_from_world_transpose_b,
+        mesh[mesh_index(instance_index)].local_from_world_transpose_a,
+        mesh[mesh_index(instance_index)].local_from_world_transpose_b,
     ));
     // construct scale^-1 * rotation^-1 from the 3x3
     let inverse_model_4x4_no_trans = mat4x4<f32>(
@@ -73,8 +73,8 @@ fn mesh_normal_local_to_world(vertex_normal: vec3<f32>, instance_index: u32) -> 
     if any(vertex_normal != vec3<f32>(0.0)) {
         return normalize(
             mat2x4_f32_to_mat3x3_unpack(
-                mesh[instance_index].local_from_world_transpose_a,
-                mesh[instance_index].local_from_world_transpose_b,
+                mesh[mesh_index(instance_index)].local_from_world_transpose_a,
+                mesh[mesh_index(instance_index)].local_from_world_transpose_b,
             ) * vertex_normal
         );
     } else {
@@ -115,7 +115,7 @@ fn mesh_tangent_local_to_world(world_from_local: mat4x4<f32>, vertex_tangent: ve
     // situations such as negative scaling.
     return vec4<f32>(
         world_tangent,
-        vertex_tangent.w * sign_determinant_model_3x3m(mesh[instance_index].flags)
+        vertex_tangent.w * sign_determinant_model_3x3m(mesh[mesh_index(instance_index)].flags)
     );
 }
 
@@ -132,7 +132,7 @@ fn get_visibility_range_dither_level(instance_index: u32, world_position: vec4<f
     // If we're using a uniform buffer, then the length is constant
     let visibility_buffer_array_len = VISIBILITY_RANGE_UNIFORM_BUFFER_SIZE;
 
-    let visibility_buffer_index = mesh[instance_index].flags & 0xffffu;
+    let visibility_buffer_index = mesh[mesh_index(instance_index)].flags & 0xffffu;
     if (visibility_buffer_index > visibility_buffer_array_len) {
         return -16;
     }
@@ -154,7 +154,7 @@ fn get_visibility_range_dither_level(instance_index: u32, world_position: vec4<f
 
 @if(!MESHLET_MESH_MATERIAL_PASS)
 fn get_tag(instance_index: u32) -> u32 {
-    return mesh[instance_index].tag;
+    return mesh[mesh_index(instance_index)].tag;
 }
 
 @if(!MESHLET_MESH_MATERIAL_PASS)
@@ -162,5 +162,5 @@ fn get_metadata(instance_index: u32) -> MeshMetadata {
 @if(METADATA_USE_UNIFORM_BUFFERS)
     return metadata;
 @else
-    return metadata[mesh[instance_index].metadata_index];
+    return metadata[mesh[mesh_index(instance_index)].metadata_index];
 }

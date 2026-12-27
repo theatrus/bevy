@@ -4,7 +4,7 @@ import package::{
         io::{Vertex, UncompressedVertex, VertexOutput, FragmentOutput, decompress_vertex},
     },
     render::{
-        mesh_bindings::mesh,
+        mesh_bindings::{mesh, mesh_index},
         mesh_functions,
         skinning,
         morph,
@@ -25,9 +25,9 @@ import package::render::pbr_functions::visibility_range_dither;
 // See https://github.com/gfx-rs/naga/issues/2416
 fn morph_vertex(vertex_in: UncompressedVertex, instance_index: u32) -> UncompressedVertex  {
     var vertex = vertex_in;
-    let first_vertex = mesh[instance_index].first_vertex_index;
+    let first_vertex = mesh[mesh_index(instance_index)].first_vertex_index;
     let vertex_index = vertex.index - first_vertex;
-    let morph_descriptor_index  = mesh[instance_index].morph_descriptor_index;
+    let morph_descriptor_index  = mesh[mesh_index(instance_index)].morph_descriptor_index;
 
     let weight_count = morph::layer_count(morph_descriptor_index);
     for (var i: u32 = 0u; i < weight_count; i ++) {
@@ -54,9 +54,9 @@ fn morph_vertex(vertex_in: UncompressedVertex, instance_index: u32) -> Uncompres
 /// See https://github.com/gfx-rs/naga/issues/2416
 fn morph_prev_vertex(vertex_in: UncompressedVertex, instance_index: u32) -> UncompressedVertex {
     var vertex = vertex_in;
-    let first_vertex = mesh[instance_index].first_vertex_index;
+    let first_vertex = mesh[mesh_index(instance_index)].first_vertex_index;
     let vertex_index = vertex.index - first_vertex;
-    let morph_descriptor_index  = mesh[instance_index].morph_descriptor_index;
+    let morph_descriptor_index  = mesh[mesh_index(instance_index)].morph_descriptor_index;
     let weight_count = morph::layer_count(morph_descriptor_index);
     for (var i: u32 = 0u; i < weight_count; i ++) {
         let weight = morph::prev_weight_at(i, morph_descriptor_index);
