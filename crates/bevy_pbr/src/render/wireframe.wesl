@@ -1,5 +1,5 @@
 @if(WIREFRAME_WIDE) import package::render::{
-    mesh_bindings::mesh,
+    mesh_bindings::{mesh, mesh_index},
     mesh_view_bindings::view,
     view_transformations::position_world_to_clip,
 };
@@ -64,7 +64,7 @@ fn vertex(
 ) -> WireframeVertexOutput {
     var out: WireframeVertexOutput;
 
-    let first_vertex = mesh[instance_index].first_vertex_index;
+    let first_vertex = mesh[mesh_index(instance_index)].first_vertex_index;
     let draw_id = vertex_index - first_vertex;
     let corner = draw_id % 3u;
     let tri_base = draw_id - corner;
@@ -77,7 +77,7 @@ fn vertex(
     let p1 = read_local_position(first_vertex, idx1);
     let p2 = read_local_position(first_vertex, idx2);
 
-    let world_from_local = affine3_to_square(mesh[instance_index].world_from_local);
+    let world_from_local = affine3_to_square(mesh[mesh_index(instance_index)].world_from_local);
     let clip0 = position_world_to_clip((world_from_local * vec4(p0, 1.0)).xyz);
     let clip1 = position_world_to_clip((world_from_local * vec4(p1, 1.0)).xyz);
     let clip2 = position_world_to_clip((world_from_local * vec4(p2, 1.0)).xyz);
