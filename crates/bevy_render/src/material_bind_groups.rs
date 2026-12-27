@@ -17,6 +17,7 @@ use bevy_reflect::{prelude::ReflectDefault, Reflect};
 use bevy_utils::{default, TypeIdHashMap};
 use bytemuck::{Pod, Zeroable};
 use core::hash::Hash;
+use core::sync::atomic::{self, AtomicU64};
 use core::{cmp::Ordering, iter, mem, ops::Range};
 use std::any::TypeId;
 use tracing::{error, trace};
@@ -58,7 +59,7 @@ pub struct MaterialBindGroupPlugin;
 /// This duplicates information in `RenderAssets<M>`, but it doesn't have the
 /// `M` type parameter, so it can be used in untyped contexts like
 /// `collect_meshes_for_gpu_building`.
-#[derive(Resource, Default, Deref, DerefMut)]
+#[derive(Resource, Default, Deref)]
 pub struct RenderMaterialBindings {
     /// The mapping from each asset ID to its location within the material bind
     /// group allocator.
@@ -70,7 +71,16 @@ pub struct RenderMaterialBindings {
     /// This is cleared and reused for every asset that we build in order to
     /// reuse allocations.
     bind_group_builder: BindGroupBuilder,
+
+    /// Changes whenever a material gains a binding or moves to another one.
+    revision: u64,
 }
+
+/// The next [`RenderMaterialBindings::revision`].
+///
+/// This is shared by all of them, so that a new one, such as after the render
+/// device was lost, never repeats a revision of the one before.
+static NEXT_MATERIAL_BINDINGS_REVISION: AtomicU64 = AtomicU64::new(1);
 
 /// A resource that places materials into bind groups and tracks their
 /// resources.
@@ -2737,7 +2747,26 @@ impl MaterialBindGroupAllocators {
     }
 }
 
+fn next_revision() -> u64 {
+    NEXT_MATERIAL_BINDINGS_REVISION.fetch_add(1, atomic::Ordering::Relaxed)
+}
+
 impl RenderMaterialBindings {
+    /// A number that changes whenever a material gains a binding or moves to
+    /// another one.
+    ///
+    /// Systems that copy a [`MaterialBindingId`] can keep their copies until
+    /// this changes.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Records the binding of a material.
+    pub fn insert(&mut self, material_id: UntypedAssetId, binding: MaterialBindingId) {
+        self.bindings.insert(material_id, binding);
+        self.revision = next_revision();
+    }
+
     /// Prepares a material asset for the render world.
     ///
     /// This method allocates the material in the bind group allocators and
@@ -2789,13 +2818,17 @@ impl RenderMaterialBindings {
                             let new_binding = bind_group_allocator
                                 .allocate_unprepared(&mut self.bind_group_builder, material_layout);
                             *occupied_entry.get_mut() = new_binding;
+                            self.revision = next_revision();
                             Ok(new_binding)
                         }
                     }
-                    Entry::Vacant(vacant_entry) => Ok(*vacant_entry.insert(
-                        bind_group_allocator
-                            .allocate_unprepared(&mut self.bind_group_builder, material_layout),
-                    )),
+                    Entry::Vacant(vacant_entry) => {
+                        self.revision = next_revision();
+                        Ok(*vacant_entry.insert(
+                            bind_group_allocator
+                                .allocate_unprepared(&mut self.bind_group_builder, material_layout),
+                        ))
+                    }
                 }
             }
             Err(AsBindGroupError::RetryNextUpdate) => {
@@ -2843,7 +2876,7 @@ impl RenderMaterialBindings {
     ) where
         M: Asset + AsBindGroup + Clone,
     {
-        if let Some(material_binding_id) = self.remove(&source_asset.untyped()) {
+        if let Some(material_binding_id) = self.bindings.remove(&source_asset.untyped()) {
             let bind_group_allocator = bind_group_allocators.get_mut(&TypeId::of::<M>()).unwrap();
             bind_group_allocator.free(material_binding_id);
         }
