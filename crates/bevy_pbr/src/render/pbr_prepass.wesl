@@ -6,7 +6,7 @@ import package::{
         pbr_types,
         pbr_functions,
         pbr_functions::SampleBias,
-        mesh_bindings::mesh,
+        mesh_bindings::{mesh, mesh_index},
         mesh_view_bindings::view,
     },
     prepass::io as prepass_io,
@@ -36,7 +36,7 @@ fn fragment(
     let is_front = true;
 
 @if(!MESHLET_MESH_MATERIAL_PASS && BINDLESS)
-    let slot = mesh[in.instance_index].material_and_lightmap_bind_group_slot & 0xffffu;
+    let slot = mesh[mesh_index(in.instance_index)].material_and_lightmap_bind_group_slot & 0xffffu;
 @if(!MESHLET_MESH_MATERIAL_PASS && BINDLESS)
     let flags = pbr_bindings::material_array[material_indices[slot].material].flags;
 @if(!MESHLET_MESH_MATERIAL_PASS && BINDLESS)
@@ -66,7 +66,7 @@ fn fragment(
 @if(MESHLET_MESH_MATERIAL_PASS)
         let mesh_flags = in.mesh_flags;
 @else
-        let mesh_flags = mesh[in.instance_index].flags;
+        let mesh_flags = mesh[mesh_index(in.instance_index)].flags;
         let is_logically_front = pbr_functions::winding_corrected_front_facing(mesh_flags, is_front);
 
         let world_normal = pbr_functions::prepare_world_normal(

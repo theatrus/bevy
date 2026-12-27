@@ -1,4 +1,4 @@
-import package::render::mesh_bindings::mesh;
+import package::render::mesh_bindings::{mesh, mesh_index};
 
 @if(MULTIPLE_LIGHTMAPS_IN_ARRAY)
 enable wgpu_binding_array;
@@ -14,13 +14,13 @@ enable wgpu_binding_array;
 
 /// Samples the lightmap, if any, and returns indirect illumination from it.
 fn lightmap(uv: vec2<f32>, exposure: f32, instance_index: u32) -> vec3<f32> {
-    let packed_uv_rect = mesh[instance_index].lightmap_uv_rect;
+    let packed_uv_rect = mesh[mesh_index(instance_index)].lightmap_uv_rect;
     let uv_rect = vec4<f32>(
         unpack2x16unorm(packed_uv_rect.x),
         unpack2x16unorm(packed_uv_rect.y),
     );
     let lightmap_uv = mix(uv_rect.xy, uv_rect.zw, uv);
-    let lightmap_slot = mesh[instance_index].material_and_lightmap_bind_group_slot >> 16u;
+    let lightmap_slot = mesh[mesh_index(instance_index)].material_and_lightmap_bind_group_slot >> 16u;
 
     // Bicubic 4-tap
     // https://developer.nvidia.com/gpugems/gpugems2/part-iii-high-quality-rendering/chapter-20-fast-third-order-texture-filtering

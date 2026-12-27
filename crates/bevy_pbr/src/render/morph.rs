@@ -167,6 +167,19 @@ impl MorphIndices {
             } => gpu_descriptor_indices.get(&main_entity).copied(),
         }
     }
+
+    /// Returns the meshes that currently have a morph descriptor.
+    pub(crate) fn meshes_with_descriptors(&self) -> impl Iterator<Item = &MainEntity> {
+        match *self {
+            MorphIndices::Uniform { .. } => None,
+            MorphIndices::Storage {
+                ref gpu_descriptor_indices,
+                ..
+            } => Some(gpu_descriptor_indices.keys()),
+        }
+        .into_iter()
+        .flatten()
+    }
 }
 
 /// Information that the GPU needs about a single mesh instance that uses morph

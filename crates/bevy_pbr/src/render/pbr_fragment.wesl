@@ -7,7 +7,7 @@ import package::{
         pbr_bindings,
         pbr_types,
         pbr_lighting as lighting,
-        mesh_bindings::mesh,
+        mesh_bindings::{mesh, mesh_index},
         mesh_view_bindings::view,
         parallax_mapping::parallaxed_uv,
     },
@@ -41,7 +41,7 @@ fn pbr_input_from_vertex_output(
 @if(MESHLET_MESH_MATERIAL_PASS)
     pbr_input.flags = in.mesh_flags;
 @else
-    pbr_input.flags = mesh[in.instance_index].flags;
+    pbr_input.flags = mesh[mesh_index(in.instance_index)].flags;
 
     pbr_input.is_orthographic = view.clip_from_view[3].w == 1.0;
     pbr_input.V = pbr_functions::calculate_view(in.world_position, pbr_input.is_orthographic);
@@ -75,7 +75,7 @@ fn pbr_input_from_standard_material(
 @if(MESHLET_MESH_MATERIAL_PASS)
     let slot = in.material_bind_group_slot;
 @else   // MESHLET_MESH_MATERIAL_PASS
-    let slot = mesh[in.instance_index].material_and_lightmap_bind_group_slot & 0xffffu;
+    let slot = mesh[mesh_index(in.instance_index)].material_and_lightmap_bind_group_slot & 0xffffu;
 @if(BINDLESS)
     let flags = pbr_bindings::material_array[material_indices[slot].material].flags;
 @else
@@ -482,7 +482,7 @@ pbr_input.material.uv_transform = uv_transform;
         // TODO: Meshlet support
 @if(!MESHLET_MESH_MATERIAL_PASS)
         thickness *= length(
-            (transpose(mesh[in.instance_index].world_from_local) * vec4(pbr_input.N, 0.0)).xyz
+            (transpose(mesh[mesh_index(in.instance_index)].world_from_local) * vec4(pbr_input.N, 0.0)).xyz
         );
         pbr_input.material.thickness = thickness;
 

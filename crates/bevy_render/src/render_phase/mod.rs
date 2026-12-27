@@ -155,7 +155,7 @@ where
     ///
     /// Multidrawable entities come first, then batchable entities, then
     /// unbatchable entities.
-    pub(crate) batch_sets: BinnedRenderPhaseBatchSets<BPI::BinKey>,
+    pub batch_sets: BinnedRenderPhaseBatchSets<BPI::BinKey>,
 
     /// The batch and bin key for each entity.
     ///
