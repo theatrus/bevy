@@ -12,6 +12,7 @@ use bevy_core_pipeline::{
     tonemapping::Tonemapping,
 };
 use bevy_derive::{Deref, DerefMut};
+use bevy_ecs::batching::BatchingStrategy;
 use bevy_ecs::change_detection::Tick;
 use bevy_ecs::system::SystemParam;
 use bevy_ecs::{
@@ -718,6 +719,12 @@ pub const fn tonemapping_pipeline_key(tonemapping: Tonemapping) -> MeshPipelineK
     }
 }
 
+/// How to spread the search for changed meshes over tasks.
+///
+/// This runs for each type of material, and most types have few meshes. Reading
+/// a change tick is so cheap that a task only pays off for thousands of them.
+const CHANGE_BATCHES: BatchingStrategy = BatchingStrategy::new().min_batch_size(4096);
+
 /// A system that ensures that
 /// [`crate::render::mesh::extract_meshes_for_gpu_building`] re-extracts meshes
 /// whose materials changed.
@@ -740,9 +747,10 @@ fn mark_meshes_as_changed_if_their_materials_changed<M>(
 ) where
     M: Material,
 {
-    changed_meshes_query.par_iter_mut().for_each(|mut mesh| {
-        mesh.set_changed();
-    });
+    changed_meshes_query
+        .par_iter_mut()
+        .batching_strategy(CHANGE_BATCHES)
+        .for_each(|mut mesh| mesh.set_changed());
 }
 
 /// Fills the [`RenderMaterialInstances`] resources from the meshes in the
@@ -935,6 +943,7 @@ pub fn check_entities_needing_specialization<M>(
     // Gather all entities that need their specializations regenerated.
     needs_specialization
         .par_iter()
+        .batching_strategy(CHANGE_BATCHES)
         .for_each(|entity| par_local.borrow_local_mut().push(entity));
     par_local.drain_into(&mut entities_needing_specialization.changed);
 

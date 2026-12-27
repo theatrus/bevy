@@ -103,7 +103,8 @@ impl<'w, 's, D: IterQueryData, F: QueryFilter> QueryParIter<'w, 's, D, F> {
         #[cfg(all(not(target_arch = "wasm32"), feature = "multi_threaded"))]
         {
             let thread_count = bevy_tasks::ComputeTaskPool::get().thread_num();
-            if thread_count <= 1 {
+            // A task costs more than a small batch of items.
+            if thread_count <= 1 || self.fits_one_batch() {
                 let init = init();
                 // SAFETY: See the safety comment above.
                 unsafe {
@@ -128,6 +129,29 @@ impl<'w, 's, D: IterQueryData, F: QueryFilter> QueryParIter<'w, 's, D, F> {
                 }
             }
         }
+    }
+
+    /// Whether every item that this query could match fits in the smallest batch
+    /// that the strategy allows.
+    #[cfg(all(not(target_arch = "wasm32"), feature = "multi_threaded"))]
+    fn fits_one_batch(&self) -> bool {
+        let limit = self.batching_strategy.batch_size_limits.start;
+        let mut items = 0;
+        self.state.matched_storage_ids.iter().all(|id| {
+            items += if self.state.is_dense {
+                // SAFETY: We only access table metadata, and `is_dense` ensures
+                // that `matched_storage_ids` stores `TableId`s.
+                unsafe {
+                    self.world.world_metadata().storages().tables[id.table_id].entity_count()
+                        as usize
+                }
+            } else {
+                // SAFETY: Without `is_dense`, `matched_storage_ids` stores
+                // `ArchetypeId`s.
+                self.world.archetypes()[unsafe { id.archetype_id }].len() as usize
+            };
+            items <= limit
+        })
     }
 
     #[cfg(all(not(target_arch = "wasm32"), feature = "multi_threaded"))]
@@ -661,5 +685,48 @@ impl<'w, 's, D: IterQueryData, F: QueryFilter, E: EntityEquivalent + Sync>
     fn get_batch_size(&self, thread_count: usize) -> u32 {
         self.batching_strategy
             .calc_batch_size(|| self.entity_list.len(), thread_count) as u32
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32"), feature = "multi_threaded"))]
+mod tests {
+    use crate::{batching::BatchingStrategy, prelude::*};
+    use bevy_tasks::{ComputeTaskPool, TaskPool};
+    use bevy_utils::Parallel;
+    use std::thread;
+
+    #[derive(Component)]
+    struct Item;
+    #[derive(Component)]
+    struct Other;
+
+    #[test]
+    fn a_query_that_fits_one_batch_stays_on_its_thread() {
+        ComputeTaskPool::get_or_init(TaskPool::default);
+        let mut world = World::new();
+        for i in 0..100 {
+            let mut entity = world.spawn(Item);
+            if i % 4 == 0 {
+                entity.insert(Other);
+            }
+        }
+        let mut query = world.query::<&Item>();
+        let mut visit = |min: usize| {
+            let mut seen = Parallel::<alloc::vec::Vec<_>>::default();
+            query
+                .par_iter(&world)
+                .batching_strategy(BatchingStrategy::new().min_batch_size(min))
+                .for_each(|_| seen.borrow_local_mut().push(thread::current().id()));
+            let mut threads = alloc::vec::Vec::new();
+            seen.drain_into(&mut threads);
+            threads
+        };
+        // Both tables together hold 100 items.
+        let threads = visit(100);
+        assert_eq!(threads.len(), 100);
+        assert!(threads.iter().all(|&id| id == thread::current().id()));
+        // Larger queries still visit every item.
+        assert_eq!(visit(99).len(), 100);
+        assert_eq!(visit(1).len(), 100);
     }
 }
