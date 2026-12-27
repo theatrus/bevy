@@ -103,8 +103,8 @@ where
 {
     /// The data of every instance, as the GPU reads it.
     bytes: Vec<u8>,
-    /// The places written since the last upload.
-    dirty: Vec<u32>,
+    /// The span of places written since the last upload.
+    dirty: Range<u32>,
     buffer: Option<Buffer>,
     phantom: PhantomData<BD>,
 }
@@ -116,7 +116,7 @@ where
     fn default() -> Self {
         SharedInstanceBuffer {
             bytes: vec![],
-            dirty: vec![],
+            dirty: 0..0,
             buffer: None,
             phantom: PhantomData,
         }
@@ -127,11 +127,6 @@ impl<BD> SharedInstanceBuffer<BD>
 where
     BD: GpuArrayBufferable + Sync + Send + 'static,
 {
-    /// The largest gap, in instances, that is cheaper to upload than to skip.
-    const GAP: u32 = 8;
-    /// Past this many separate uploads, the whole buffer is uploaded instead.
-    const MAX_RANGES: usize = 64;
-
     const fn stride() -> usize {
         BD::SHADER_SIZE.get() as usize
     }
@@ -150,25 +145,26 @@ where
         }
         let mut dest = &mut self.bytes[start..end];
         value.write_into(&mut Writer::new(&value, &mut dest, 0).unwrap());
-        self.dirty.push(index);
+        self.dirty = if self.dirty.is_empty() {
+            index..index + 1
+        } else {
+            self.dirty.start.min(index)..self.dirty.end.max(index + 1)
+        };
     }
 
     /// Returns the places to upload and forgets them. A new buffer needs
     /// everything.
-    fn take_uploads(&mut self, new_buffer: bool) -> Vec<Range<u32>> {
-        self.dirty.sort_unstable();
-        let uploads = if new_buffer {
-            let count = (self.bytes.len() / Self::stride()) as u32;
-            if count == 0 {
-                vec![]
-            } else {
-                vec![0..count]
-            }
+    ///
+    /// This is a single span, even if it covers instances that didn't change.
+    /// Each write to a buffer allocates a staging buffer, which costs more than
+    /// copying them.
+    fn take_upload(&mut self, new_buffer: bool) -> Range<u32> {
+        let changed = core::mem::take(&mut self.dirty);
+        if new_buffer {
+            0..(self.bytes.len() / Self::stride()) as u32
         } else {
-            merge_ranges(&self.dirty, Self::GAP, Self::MAX_RANGES)
-        };
-        self.dirty.clear();
-        uploads
+            changed
+        }
     }
 
     /// Returns the binding of the whole buffer.
@@ -188,38 +184,15 @@ where
                 mapped_at_creation: false,
             }));
         }
-        let uploads = self.take_uploads(new_buffer);
-        let Some(ref buffer) = self.buffer else {
-            return;
-        };
-        for range in uploads {
-            let bytes = range.start as usize * Self::stride()..range.end as usize * Self::stride();
-            if let Some(size) = NonZero::new(bytes.len() as u64)
-                && let Some(mut view) = queue.write_buffer_with(buffer, bytes.start as u64, size)
-            {
-                view.copy_from_slice(&self.bytes[bytes]);
-            }
-        }
-    }
-}
-
-/// Groups sorted indices into ranges that skip no more than `gap` in between.
-///
-/// If that takes more than `max` ranges, returns the one that covers them all.
-fn merge_ranges(sorted: &[u32], gap: u32, max: usize) -> Vec<Range<u32>> {
-    let mut ranges: Vec<Range<u32>> = vec![];
-    for &index in sorted {
-        if let Some(last) = ranges.last_mut()
-            && index <= last.end + gap
+        let upload = self.take_upload(new_buffer);
+        let bytes = upload.start as usize * Self::stride()..upload.end as usize * Self::stride();
+        if let Some(ref buffer) = self.buffer
+            && let Some(size) = NonZero::new(bytes.len() as u64)
+            && let Some(mut view) = queue.write_buffer_with(buffer, bytes.start as u64, size)
         {
-            last.end = last.end.max(index + 1);
-        } else if ranges.len() == max {
-            return vec![sorted[0]..sorted[sorted.len() - 1] + 1];
-        } else {
-            ranges.push(index..index + 1);
+            view.copy_from_slice(&self.bytes[bytes]);
         }
     }
-    ranges
 }
 
 /// Uploads the changed instances and the lists that refer to them.
@@ -426,34 +399,27 @@ pub fn write_batched_instance_buffer<GBD>(
 
 #[cfg(test)]
 mod tests {
-    use super::{merge_ranges, SharedInstanceBuffer};
-
-    #[test]
-    fn nearby_changes_share_an_upload() {
-        let ranges = |sorted: &[u32], max| merge_ranges(sorted, 2, max);
-        assert!(ranges(&[], 4).is_empty());
-        assert_eq!(ranges(&[3, 3, 4, 7, 20], 4), [3..8, 20..21]);
-        // Too many separate uploads become one.
-        assert_eq!(ranges(&[1, 10, 20], 3), [1..2, 10..11, 20..21]);
-        assert_eq!(ranges(&[1, 10, 20], 2), [1..21]);
-    }
+    use super::SharedInstanceBuffer;
 
     #[test]
     fn a_new_buffer_receives_every_instance() {
         let mut buffer = SharedInstanceBuffer::<u32>::default();
-        assert!(buffer.is_empty() && buffer.take_uploads(true).is_empty());
+        assert!(buffer.is_empty() && buffer.take_upload(true).is_empty());
         for index in 0..100 {
             buffer.set(index, index * 3);
         }
-        assert_eq!(buffer.take_uploads(true), [0..100]);
+        assert_eq!(buffer.take_upload(true), 0..100);
         // Only what changes goes up after that.
-        assert!(buffer.take_uploads(false).is_empty());
+        assert!(buffer.take_upload(false).is_empty());
         buffer.set(40, 7);
-        assert_eq!(buffer.take_uploads(false), [40..41]);
+        assert_eq!(buffer.take_upload(false), 40..41);
+        buffer.set(60, 180);
+        buffer.set(50, 150);
+        assert_eq!(buffer.take_upload(false), 50..61);
         // The buffer grows while one instance is out of date.
         buffer.set(41, 8);
         buffer.set(200, 9);
-        assert_eq!(buffer.take_uploads(true), [0..201]);
+        assert_eq!(buffer.take_upload(true), 0..201);
         let at = |index: usize| {
             u32::from_ne_bytes(buffer.bytes[index * 4..index * 4 + 4].try_into().unwrap())
         };
