@@ -70,6 +70,9 @@ pub struct RenderMaterialBindings {
     /// This is cleared and reused for every asset that we build in order to
     /// reuse allocations.
     bind_group_builder: BindGroupBuilder,
+
+    /// Incremented whenever a material gains a binding or moves to another one.
+    revision: u64,
 }
 
 /// A resource that places materials into bind groups and tracks their
@@ -2755,6 +2758,15 @@ impl MaterialBindGroupAllocators {
 }
 
 impl RenderMaterialBindings {
+    /// A number that changes whenever a material gains a binding or moves to
+    /// another one.
+    ///
+    /// Systems that copy a [`MaterialBindingId`] can keep their copies until
+    /// this changes.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
     /// Prepares a material asset for the render world.
     ///
     /// This method allocates the material in the bind group allocators and
@@ -2806,13 +2818,17 @@ impl RenderMaterialBindings {
                             let new_binding = bind_group_allocator
                                 .allocate_unprepared(&mut self.bind_group_builder, material_layout);
                             *occupied_entry.get_mut() = new_binding;
+                            self.revision += 1;
                             Ok(new_binding)
                         }
                     }
-                    Entry::Vacant(vacant_entry) => Ok(*vacant_entry.insert(
-                        bind_group_allocator
-                            .allocate_unprepared(&mut self.bind_group_builder, material_layout),
-                    )),
+                    Entry::Vacant(vacant_entry) => {
+                        self.revision += 1;
+                        Ok(*vacant_entry.insert(
+                            bind_group_allocator
+                                .allocate_unprepared(&mut self.bind_group_builder, material_layout),
+                        ))
+                    }
                 }
             }
             Err(AsBindGroupError::RetryNextUpdate) => {
@@ -2834,6 +2850,7 @@ impl RenderMaterialBindings {
                         let material_binding_id = bind_group_allocator
                             .allocate_prepared(prepared_bind_group, material_layout.clone());
                         self.insert(material_id.into(), material_binding_id);
+                        self.revision += 1;
                         Ok(material_binding_id)
                     }
                     Err(AsBindGroupError::RetryNextUpdate) => {
