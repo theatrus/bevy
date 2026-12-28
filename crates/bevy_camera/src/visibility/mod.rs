@@ -651,6 +651,7 @@ fn visibility_propagate_system(
     >,
     mut visibility_query: Query<(&Visibility, &mut InheritedVisibility)>,
     children_query: Query<&Children, (With<Visibility>, With<InheritedVisibility>)>,
+    parented_query: Query<(), With<ChildOf>>,
     mut removed_child_of: RemovedComponents<ChildOf>,
 ) {
     for (entity, visibility, child_of, children) in &changed {
@@ -682,6 +683,11 @@ fn visibility_propagate_system(
 
     // Previous loop did not consider entities who just had their ChildOf component removed.
     for entity in removed_child_of.read() {
+        // The entity may have gained a new parent since. The previous loop handled it.
+        if parented_query.contains(entity) {
+            continue;
+        }
+
         let Ok((visibility, mut inherited_visibility)) = visibility_query.get_mut(entity) else {
             continue;
         };
@@ -1136,6 +1142,37 @@ mod test {
         // The child should now be visible as there is not parent to inherit
         // invisibility from.
         assert!(is_visible(&app, child), "Child should have become visible");
+    }
+
+    #[test]
+    fn visibility_propagation_on_parent_removed_and_replaced() {
+        let mut app = App::new();
+        app.add_systems(Update, visibility_propagate_system);
+
+        let hidden = app.world_mut().spawn(Visibility::Hidden).id();
+        let visible = app.world_mut().spawn(Visibility::Visible).id();
+        let child = app
+            .world_mut()
+            .spawn((Visibility::Inherited, ChildOf(visible)))
+            .id();
+        let grandchild = app
+            .world_mut()
+            .spawn((Visibility::Inherited, ChildOf(child)))
+            .id();
+        app.update();
+
+        // The entity is not an orphan if it gains a new parent before propagation runs.
+        for (parent, expected) in [(hidden, false), (visible, true), (hidden, false)] {
+            app.world_mut()
+                .entity_mut(child)
+                .remove::<ChildOf>()
+                .insert(ChildOf(parent));
+            app.update();
+            for entity in [child, grandchild] {
+                let inherited = app.world().get::<InheritedVisibility>(entity).unwrap();
+                assert_eq!(inherited.get(), expected);
+            }
+        }
     }
 
     #[test]
