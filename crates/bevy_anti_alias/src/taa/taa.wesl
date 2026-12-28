@@ -7,7 +7,7 @@
 /// Controls how much to blend between the current and past samples
 /// Lower numbers = less of the current sample and more of the past sample = more smoothing
 /// Values chosen empirically
-const DEFAULT_HISTORY_BLEND_RATE: f32 = 0.1; // Use more of the current sample in motion
+const DEFAULT_HISTORY_BLEND_RATE: f32 = 0.1; // Default blend rate to use when no confidence in history
 const MIN_HISTORY_BLEND_RATE: f32 = 0.015; // Minimum blend rate allowed, to ensure at least some of the current sample is used
 
 @group(0) @binding(0) var view_target: texture_2d<f32>;
@@ -86,6 +86,7 @@ fn taa(@location(0) uv: vec2<f32>) -> Output {
 @if(TONEMAP)
     current_color = tonemap(current_color);
 
+    var history_confidence: f32;
 @if(!RESET) {
     // Pick the closest motion_vector from 5 samples (reduces aliasing on the edges of moving entities)
     // https://advances.realtimerendering.com/s2014/index.html#_HIGH-QUALITY_TEMPORAL_SUPERSAMPLING, slide 27
@@ -157,37 +158,41 @@ fn taa(@location(0) uv: vec2<f32>) -> Output {
     let mean = moment_1 / 9.0;
     let variance = (moment_2 / 9.0) - (mean * mean);
     let std_deviation = sqrt(max(variance, vec3(0.0)));
-
-    // One jitter sample can miss a thin line across the entire neighborhood.
-    // Allow up to two standard deviations at rest, plus about one 8-bit
-    // luma step and half a step in chroma when variance drops to zero.
-    // Restore the tighter bounds by half a pixel of motion to limit trails.
-    let pixel_motion_vector = abs(closest_motion_vector) * texture_size;
-    let motion = max(pixel_motion_vector.x, pixel_motion_vector.y);
-    let stability = 1.0 - smoothstep(0.01, 0.5, motion);
-    let extent = std_deviation * (1.0 + stability) + vec3(0.004, 0.002, 0.002) * stability;
     history_color = RGB_to_YCoCg(history_color);
-    history_color = clip_towards_aabb_center(history_color, s_mm, mean - extent, mean + extent);
+    history_color = clip_towards_aabb_center(history_color, s_mm, mean - std_deviation, mean + std_deviation);
     history_color = YCoCg_to_RGB(history_color);
 
-    // A camera following a moving object can see a few hundredths of a
-    // pixel of drift. A hard cutoff makes these pixels alternate between
-    // blend rates. A continuous weight also saves a history alpha lookup.
-    var current_color_factor = mix(
-        MIN_HISTORY_BLEND_RATE, DEFAULT_HISTORY_BLEND_RATE, smoothstep(0.01, 0.125, motion)
-    );
+    // How confident we are that the history is representative of the current frame
+    history_confidence = textureSample(history, nearest_sampler, uv).a;
+    let pixel_motion_vector = abs(closest_motion_vector) * texture_size;
+    if pixel_motion_vector.x < 0.01 && pixel_motion_vector.y < 0.01 {
+        // Increment when pixels are not moving
+        history_confidence += 10.0;
+    } else {
+        // Else reset
+        history_confidence = 1.0;
+    }
+
+    // Blend current and past sample
+    // Use more of the history if we're confident in it (reduces noise when there is no motion)
+    // https://hhoppe.com/supersample.pdf, section 4.1
+    var current_color_factor = clamp(1.0 / history_confidence, MIN_HISTORY_BLEND_RATE, DEFAULT_HISTORY_BLEND_RATE);
 
     // Reject history when motion vectors point off screen
     if any(saturate(history_uv) != history_uv) {
         current_color_factor = 1.0;
+        history_confidence = 1.0;
     }
 
     current_color = mix(history_color, current_color, current_color_factor);
 } // !RESET
 
+
     // Write output to history and view target
     var out: Output;
-    out.history = vec4(current_color, 1.0);
+@if(RESET)
+    history_confidence = 1.0 / MIN_HISTORY_BLEND_RATE;
+    out.history = vec4(current_color, history_confidence);
 @if(TONEMAP)
     current_color = reverse_tonemap(current_color);
     out.view_target = vec4(current_color, original_color.a);
