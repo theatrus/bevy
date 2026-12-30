@@ -555,23 +555,28 @@ impl PipelineCache {
         }
     }
 
+    // Take one lock for all layouts of a pipeline. Release it before
+    // compiling so other workers can assemble their own layouts.
+    fn bind_group_layouts(
+        &self,
+        descriptors: &[BindGroupLayoutDescriptor],
+    ) -> SmallVec<[BindGroupLayout; BIND_GROUP_LAYOUTS_INLINE_CAPACITY]> {
+        let mut cache = self.bindgroup_layout_cache.lock().unwrap();
+        descriptors
+            .iter()
+            .map(|layout| cache.get(&self.device, layout))
+            .collect()
+    }
+
     fn start_create_render_pipeline(
-        &mut self,
+        &self,
         id: CachedPipelineId,
         descriptor: RenderPipelineDescriptor,
     ) -> CachedPipelineState {
         let device = self.device.clone();
         let shader_cache = self.shader_cache.clone();
         let layout_cache = self.layout_cache.clone();
-        let mut bindgroup_layout_cache = self.bindgroup_layout_cache.lock().unwrap();
-        let bind_group_layout = descriptor
-            .layout
-            .iter()
-            .map(|bind_group_layout_descriptor| {
-                bindgroup_layout_cache.get(&self.device, bind_group_layout_descriptor)
-            })
-            .collect::<SmallVec<[_; BIND_GROUP_LAYOUTS_INLINE_CAPACITY]>>();
-
+        let bind_group_layout = self.bind_group_layouts(&descriptor.layout);
         let cache = self.cache.clone();
         create_pipeline_task(
             async move {
@@ -679,22 +684,14 @@ impl PipelineCache {
     }
 
     fn start_create_compute_pipeline(
-        &mut self,
+        &self,
         id: CachedPipelineId,
         descriptor: ComputePipelineDescriptor,
     ) -> CachedPipelineState {
         let device = self.device.clone();
         let shader_cache = self.shader_cache.clone();
         let layout_cache = self.layout_cache.clone();
-        let mut bindgroup_layout_cache = self.bindgroup_layout_cache.lock().unwrap();
-        let bind_group_layout = descriptor
-            .layout
-            .iter()
-            .map(|bind_group_layout_descriptor| {
-                bindgroup_layout_cache.get(&self.device, bind_group_layout_descriptor)
-            })
-            .collect::<SmallVec<[_; BIND_GROUP_LAYOUTS_INLINE_CAPACITY]>>();
-
+        let bind_group_layout = self.bind_group_layouts(&descriptor.layout);
         let cache = self.cache.clone();
         create_pipeline_task(
             async move {
@@ -742,22 +739,14 @@ impl PipelineCache {
     }
 
     fn start_create_mesh_pipeline(
-        &mut self,
+        &self,
         id: CachedPipelineId,
         descriptor: MeshPipelineDescriptor,
     ) -> CachedPipelineState {
         let device = self.device.clone();
         let shader_cache = self.shader_cache.clone();
         let layout_cache = self.layout_cache.clone();
-        let mut bindgroup_layout_cache = self.bindgroup_layout_cache.lock().unwrap();
-        let bind_group_layout = descriptor
-            .layout
-            .iter()
-            .map(|bind_group_layout_descriptor| {
-                bindgroup_layout_cache.get(&self.device, bind_group_layout_descriptor)
-            })
-            .collect::<SmallVec<[_; BIND_GROUP_LAYOUTS_INLINE_CAPACITY]>>();
-
+        let bind_group_layout = self.bind_group_layouts(&descriptor.layout);
         let cache = self.cache.clone();
         create_pipeline_task(
             async move {
@@ -901,6 +890,9 @@ impl PipelineCache {
             }
         }
 
+        #[cfg(all(target_os = "macos", feature = "multi_threaded"))]
+        self.compile_batch(&mut pipelines, &mut waiting_pipelines);
+
         for id in waiting_pipelines {
             self.process_pipeline(&mut pipelines[id], id);
         }
@@ -908,20 +900,72 @@ impl PipelineCache {
         self.pipelines = pipelines;
     }
 
+    fn start_pipeline(
+        &self,
+        id: CachedPipelineId,
+        descriptor: &PipelineDescriptor,
+    ) -> CachedPipelineState {
+        match descriptor {
+            PipelineDescriptor::RenderPipelineDescriptor(descriptor) => {
+                self.start_create_render_pipeline(id, *descriptor.clone())
+            }
+            PipelineDescriptor::ComputePipelineDescriptor(descriptor) => {
+                self.start_create_compute_pipeline(id, *descriptor.clone())
+            }
+            PipelineDescriptor::MeshPipelineDescriptor(descriptor) => {
+                self.start_create_mesh_pipeline(id, *descriptor.clone())
+            }
+        }
+    }
+
+    /// macOS compiles synchronously. A scene can request hundreds of
+    /// independent pipelines on its first frame. Let the Metal compiler
+    /// work on several of them at once, but join every job before the
+    /// renderer sees any results. Preserve retries on the next frame.
+    #[cfg(all(target_os = "macos", feature = "multi_threaded"))]
+    fn compile_batch(
+        &mut self,
+        pipelines: &mut [CachedPipeline],
+        waiting: &mut HashSet<CachedPipelineId>,
+    ) {
+        if self.synchronous_pipeline_compilation || waiting.len() < 2 {
+            return;
+        }
+        let Some(pool) = bevy_tasks::AsyncComputeTaskPool::try_get() else {
+            return;
+        };
+        if pool.thread_num() < 2 {
+            return;
+        }
+        let ready = waiting
+            .iter()
+            .copied()
+            .filter(|&id| matches!(pipelines[id].state, CachedPipelineState::Queued));
+        if ready.clone().nth(1).is_none() {
+            return;
+        }
+        // Workers only share the device and locked caches. Keep IDs
+        // with results since worker completion order can vary.
+        let cache = &*self;
+        let compiled = pool.scope(|scope| {
+            for id in ready {
+                let descriptor = &pipelines[id].descriptor;
+                scope.spawn(async move { (id, cache.start_pipeline(id, descriptor)) });
+            }
+        });
+        for (id, state) in compiled {
+            pipelines[id].state = state;
+            waiting.remove(&id);
+            // Leave the next check to process_pipeline, including its
+            // normal retry path for late shaders and imports.
+            self.waiting_pipelines.insert(id);
+        }
+    }
+
     fn process_pipeline(&mut self, cached_pipeline: &mut CachedPipeline, id: usize) {
         match &mut cached_pipeline.state {
             CachedPipelineState::Queued => {
-                cached_pipeline.state = match &cached_pipeline.descriptor {
-                    PipelineDescriptor::RenderPipelineDescriptor(descriptor) => {
-                        self.start_create_render_pipeline(id, *descriptor.clone())
-                    }
-                    PipelineDescriptor::ComputePipelineDescriptor(descriptor) => {
-                        self.start_create_compute_pipeline(id, *descriptor.clone())
-                    }
-                    PipelineDescriptor::MeshPipelineDescriptor(descriptor) => {
-                        self.start_create_mesh_pipeline(id, *descriptor.clone())
-                    }
-                };
+                cached_pipeline.state = self.start_pipeline(id, &cached_pipeline.descriptor);
             }
 
             CachedPipelineState::Creating(task) => match bevy_tasks::futures::check_ready(task) {
@@ -1111,5 +1155,49 @@ fn create_pipeline_task(
     match bevy_tasks::block_on(task) {
         Ok(pipeline) => CachedPipelineState::Ok(pipeline),
         Err(err) => CachedPipelineState::Err(err),
+    }
+}
+
+#[cfg(all(test, target_os = "macos", feature = "multi_threaded"))]
+mod tests {
+    use super::*;
+    use bevy_tasks::{AsyncComputeTaskPool, TaskPoolBuilder};
+
+    #[test]
+    fn macos_publishes_a_whole_batch_and_retries_a_missing_shader() {
+        AsyncComputeTaskPool::get_or_init(|| TaskPoolBuilder::new().num_threads(2).build());
+        let (device, _queue) = crate::test_utils::create_dummy_device();
+        let module = || Shader::from_wgsl("@compute @workgroup_size(1) fn main() {}", "batch.wgsl");
+        for serial in [false, true] {
+            let mut cache = PipelineCache::new(device.clone(), serial);
+            let mut assets = Assets::<Shader>::default();
+            let ready = assets.add(module());
+            let late = assets.add(module());
+            cache.set_shader(ready.id(), module());
+            let [a, b, c] = [ready.clone(), late.clone(), ready.clone()].map(|shader| {
+                cache.queue_compute_pipeline(ComputePipelineDescriptor {
+                    layout: vec![BindGroupLayoutDescriptor::default()],
+                    shader,
+                    ..default()
+                })
+            });
+            cache.process_queue();
+            assert!(cache.get_compute_pipeline(a).is_some());
+            assert!(cache.get_compute_pipeline(c).is_some());
+            assert!(matches!(
+                cache.get_compute_pipeline_state(b),
+                CachedPipelineState::Err(ShaderCacheError::ShaderNotLoaded(_))
+            ));
+            cache.process_queue();
+            assert!(matches!(
+                cache.get_compute_pipeline_state(b),
+                CachedPipelineState::Queued
+            ));
+            cache.set_shader(late.id(), module());
+            cache.process_queue();
+            assert!(cache.get_compute_pipeline(b).is_some());
+            cache.process_queue();
+            assert_eq!(cache.waiting_pipelines().count(), 0);
+        }
     }
 }

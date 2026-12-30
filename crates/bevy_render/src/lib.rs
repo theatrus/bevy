@@ -162,7 +162,9 @@ use std::sync::Mutex;
 pub struct RenderPlugin {
     pub render_creation: RenderCreation,
     /// If `true`, disables asynchronous pipeline compilation.
-    /// This has no effect on macOS, Wasm, iOS, or without the `multi_threaded` feature.
+    /// On macOS the renderer always waits for the full batch. Setting
+    /// this flag also makes the individual compilations run serially.
+    /// This has no effect on Wasm or without the `multi_threaded` feature.
     pub synchronous_pipeline_compilation: bool,
     /// Debugging flags that can optionally be set when constructing the renderer.
     pub debug_flags: RenderDebugFlags,
