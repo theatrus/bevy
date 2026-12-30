@@ -1398,23 +1398,33 @@ impl Mesh {
 
         let vertex_size = self.get_vertex_size() as usize;
         let vertex_count = self.count_vertices();
-        // bundle into interleaved buffers
-        let mut attribute_offset = 0;
-        for attribute_data in mesh_attributes.values() {
-            let attribute_size = attribute_data.attribute.format.size() as usize;
-            let attributes_bytes = attribute_data.values.get_bytes();
-            for (vertex_index, attribute_bytes) in attributes_bytes
-                .chunks_exact(attribute_size)
-                .take(vertex_count)
-                .enumerate()
-            {
-                let offset = vertex_index * vertex_size + attribute_offset;
-                slice
-                    .slice(offset..offset + attribute_size)
-                    .copy_from_slice(attribute_bytes);
+        // Interleave a block at a time so the next attribute still writes
+        // into hot cache lines. A single large mesh can span many MiB.
+        const BLOCK: usize = 256;
+        for first in (0..vertex_count).step_by(BLOCK) {
+            let count = (vertex_count - first).min(BLOCK);
+            let mut start = first * vertex_size;
+            for data in mesh_attributes.values() {
+                let size = data.attribute.format.size() as usize;
+                let bytes = data.values.get_bytes();
+                // Known widths let the compiler inline each small copy.
+                // Keep the general case for other vertex formats.
+                let mut write = |width| {
+                    let source = &bytes[first * width..(first + count) * width];
+                    for (i, src) in source.chunks_exact(width).enumerate() {
+                        let offset = start + i * vertex_size;
+                        slice.slice(offset..offset + width).copy_from_slice(src);
+                    }
+                };
+                match size {
+                    4 => write(4),
+                    8 => write(8),
+                    12 => write(12),
+                    16 => write(16),
+                    _ => write(size),
+                }
+                start += size;
             }
-
-            attribute_offset += attribute_size;
         }
     }
 
@@ -3255,6 +3265,50 @@ mod tests {
     use bevy_math::{Vec2, Vec3, Vec3A, Vec4};
     use bevy_shape::{Aabb2d, Aabb3d, Triangle3d};
     use bevy_transform::components::Transform;
+
+    #[test]
+    fn packed_vertices_keep_attribute_order_at_block_edges() {
+        use wgpu_types::{VertexFormat, WriteOnly};
+
+        for n in [0, 1, 255, 256, 257, 1025] {
+            let mut mesh = Mesh::new(PrimitiveTopology::PointList, RenderAssetUsages::default());
+            let bytes = |i: usize| (i % 251) as u8;
+            mesh.insert_attribute(
+                MeshVertexAttribute::new("Pair", 80, VertexFormat::Uint8x2),
+                VertexAttributeValues::Uint8x2((0..n).map(|i| [bytes(i), bytes(i + 1)]).collect()),
+            );
+            mesh.insert_attribute(
+                Mesh::ATTRIBUTE_POSITION,
+                (0..n + 1).map(|i| [i as f32, -0., 2.]).collect::<Vec<_>>(),
+            );
+            mesh.insert_attribute(
+                MeshVertexAttribute::new("Tag", 70, VertexFormat::Uint8),
+                VertexAttributeValues::Uint8((0..n).map(bytes).collect()),
+            );
+            mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.25, 0.75]; n]);
+            mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, vec![[0., 0.25, 0.5, 1.]; n]);
+            mesh.insert_attribute(
+                MeshVertexAttribute::new("Id", 90, VertexFormat::Uint32),
+                (0..n as u32).collect::<Vec<_>>(),
+            );
+
+            // Read one whole vertex at a time. The shortest column wins.
+            let mut expected = Vec::new();
+            for index in 0..n {
+                for (attribute, values) in mesh.attributes() {
+                    let size = attribute.format.size() as usize;
+                    let start = index * size;
+                    expected.extend_from_slice(&values.get_bytes()[start..start + size]);
+                }
+            }
+            assert_eq!(mesh.get_vertex_buffer_size(), expected.len());
+            let mut output = vec![0xa5; expected.len() + 3];
+            mesh.write_packed_vertex_buffer_data(WriteOnly::from_mut(&mut output[1..]));
+            assert_eq!(output[0], 0xa5);
+            assert_eq!(&output[1..1 + expected.len()], expected);
+            assert_eq!(&output[1 + expected.len()..], &[0xa5; 2]);
+        }
+    }
 
     #[test]
     #[should_panic]
